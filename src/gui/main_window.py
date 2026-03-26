@@ -1,6 +1,6 @@
 from PyQt6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, 
                              QPushButton, QMenuBar, QMenu, QFileDialog, QMessageBox,
-                             QStatusBar, QLabel, QSplitter, QFrame, QCheckBox)
+                             QStatusBar, QLabel, QSplitter, QFrame, QCheckBox, QTabWidget)
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtGui import QAction, QFont
 import sys
@@ -15,6 +15,8 @@ from src.gui.image_viewer import ImageViewer
 from src.gui.palette_widget import PaletteWidget
 from src.gui.suggestion_panel import SuggestionPanel
 from src.gui.adjustment_panel import AdjustmentPanel
+from src.gui.enhancement_panel import EnhancementPanel
+from src.gui.preview_widget import PreviewWidget
 from src.core.color_extractor import ColorExtractor, _generate_report
 from src.core.color_harmony import calculate_color_harmony, generate_palette, evaluate_warm_cold_balance
 from src.core.contrast_checker import ContrastChecker
@@ -23,6 +25,7 @@ from src.core.suggestion_engine import SuggestionEngine
 from src.core.hdr_enhancement import analyze_hdr, generate_hdr_report
 from src.core.prompt_generator import generate_prompt_report
 from src.database.db_manager import DatabaseManager
+from src.enhancement import AutoEnhancer, ManualAdjuster, AdjustmentParams
 
 
 class AnalysisThread(QThread):
@@ -107,16 +110,76 @@ class AnalysisThread(QThread):
             self.error.emit(f"分析失败: {str(e)}")
 
 
+class EnhancementThread(QThread):
+    finished = pyqtSignal(np.ndarray)
+    error = pyqtSignal(str)
+
+    def __init__(self, image: np.ndarray, mode: str, intensity: float, style: str, manual_params: dict = None, analysis_result: dict = None):
+        super().__init__()
+        self.image = image
+        self.mode = mode
+        self.intensity = intensity
+        self.style = style
+        self.manual_params = manual_params or {}
+        self.analysis_result = analysis_result or {}
+
+    def run(self):
+        try:
+            if self.mode == 'auto':
+                auto_enhancer = AutoEnhancer()
+                hdr_report = {}
+                
+                if self.analysis_result.get('hdr'):
+                    hdr_report = self.analysis_result['hdr']
+                else:
+                    from src.core.hdr_enhancement import analyze_hdr
+                    hdr_report = analyze_hdr(self.image)
+                
+                report = {
+                    'hdr_suggestions': hdr_report.get('suggestions', []),
+                    'metrics': hdr_report.get('metrics', {}),
+                    'advice': self.analysis_result.get('advice', []),
+                    'harmony_type': self.analysis_result.get('harmony_type', 'balanced'),
+                    'harmony_score': self.analysis_result.get('harmony_score', 0),
+                }
+                
+                result = auto_enhancer.enhance_from_report(self.image, report, self.intensity, self.style)
+            elif self.mode == 'manual':
+                manual_adjuster = ManualAdjuster()
+                params = AdjustmentParams(
+                    brightness=self.manual_params.get('brightness', 0),
+                    contrast=self.manual_params.get('contrast', 100) / 100.0,
+                    saturation=self.manual_params.get('saturation', 0),
+                    highlight=self.manual_params.get('highlight', 0),
+                    shadow=self.manual_params.get('shadow', 0),
+                    sharpness=self.manual_params.get('sharpness', 0),
+                    temperature=self.manual_params.get('temperature', 0)
+                )
+                result = manual_adjuster.adjust(self.image, params, preview=False)
+            else:
+                result = self.image
+
+            self.finished.emit(result)
+
+        except Exception as e:
+            import traceback
+            error_detail = traceback.format_exc()
+            self.error.emit(f"增强失败: {str(e)}\n{error_detail}")
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Color Analyzer - 色彩分析工具")
         self.setMinimumSize(1200, 700)
         self.current_image_path = None
+        self.current_image = None
+        self.enhanced_image = None
         self.current_colors = []
         self.analysis_result = {}
         self.db_manager = DatabaseManager()
         self.analysis_thread = None
+        self.enhancement_thread = None
         self._setup_ui()
         self._apply_styles()
 
@@ -253,15 +316,62 @@ class MainWindow(QMainWindow):
         right_layout.setContentsMargins(0, 0, 0, 0)
         right_layout.setSpacing(16)
 
+        self.right_tabs = QTabWidget()
+        self.right_tabs.setStyleSheet("""
+            QTabWidget::pane {
+                border: none;
+                background-color: white;
+                border-radius: 8px;
+            }
+            QTabBar::tab {
+                background-color: #E6FFFA;
+                color: #134E4A;
+                padding: 10px 20px;
+                font-weight: 600;
+                font-family: 'Nunito', sans-serif;
+                border-top-left-radius: 8px;
+                border-top-right-radius: 8px;
+            }
+            QTabBar::tab:selected {
+                background-color: #0D9488;
+                color: white;
+            }
+            QTabBar::tab:hover:!selected {
+                background-color: #14B8A6;
+                color: white;
+            }
+        """)
+
+        analysis_tab = QWidget()
+        analysis_layout = QVBoxLayout(analysis_tab)
+        analysis_layout.setContentsMargins(8, 8, 8, 8)
+
         self.palette_widget = PaletteWidget()
-        right_layout.addWidget(self.palette_widget)
+        analysis_layout.addWidget(self.palette_widget)
 
         self.adjustment_panel = AdjustmentPanel()
         self.adjustment_panel.adjustment_changed.connect(self._on_adjustment_changed)
-        right_layout.addWidget(self.adjustment_panel)
+        analysis_layout.addWidget(self.adjustment_panel)
 
         self.suggestion_panel = SuggestionPanel()
-        right_layout.addWidget(self.suggestion_panel)
+        analysis_layout.addWidget(self.suggestion_panel)
+
+        self.right_tabs.addTab(analysis_tab, "色彩分析")
+
+        enhancement_tab = QWidget()
+        enhancement_layout = QVBoxLayout(enhancement_tab)
+        enhancement_layout.setContentsMargins(8, 8, 8, 8)
+
+        self.enhancement_panel = EnhancementPanel()
+        self.enhancement_panel.params_changed.connect(self._on_enhancement_params_changed)
+        self.enhancement_panel.apply_enhance.connect(self._apply_enhancement)
+        self.enhancement_panel.reset_enhance.connect(self._reset_enhancement)
+        self.enhancement_panel.toggle_preview.connect(self._show_enhancement_preview)
+        enhancement_layout.addWidget(self.enhancement_panel)
+
+        self.right_tabs.addTab(enhancement_tab, "HDR增强")
+
+        right_layout.addWidget(self.right_tabs)
 
         splitter.addWidget(right_panel)
 
@@ -356,6 +466,8 @@ class MainWindow(QMainWindow):
             file_bytes = np.fromfile(file_path, dtype=np.uint8)
             image = cv2.imdecode(file_bytes, cv2.IMREAD_COLOR)
             if image is not None:
+                self.current_image = image
+                self.enhanced_image = None
                 self.image_viewer.set_image(image)
                 self.adjustment_panel.set_image(image)
                 self.analyze_button.setEnabled(True)
@@ -463,13 +575,115 @@ class MainWindow(QMainWindow):
         self.palette_widget.clear()
         self.adjustment_panel.clear()
         self.suggestion_panel.clear()
+        self.enhancement_panel.reset()
         self.current_image_path = None
+        self.current_image = None
+        self.enhanced_image = None
         self.current_colors = []
         self.analysis_result = {}
         self.analyze_button.setEnabled(False)
         self.save_button.setEnabled(False)
         self.export_button.setEnabled(False)
         self.status_bar.showMessage("已清除结果")
+
+    def _on_enhancement_params_changed(self, params: dict):
+        if self.current_image is None:
+            return
+        
+        mode = params.get('mode', 'auto')
+        if mode == 'manual':
+            manual_params = params.get('manual', {})
+            self.enhancement_thread = EnhancementThread(
+                self.current_image,
+                mode='manual',
+                intensity=params.get('intensity', 0.7),
+                style=params.get('style', 'balanced'),
+                manual_params=manual_params,
+                analysis_result=self.analysis_result
+            )
+            self.enhancement_thread.finished.connect(self._on_enhancement_preview)
+            self.enhancement_thread.error.connect(self._on_enhancement_error)
+            self.enhancement_thread.start()
+        return
+
+    def _apply_enhancement(self):
+        if self.current_image is None:
+            QMessageBox.warning(self, "警告", "请先上传图片")
+            return
+
+        self.status_bar.showMessage("正在增强图像...")
+        
+        params = self.enhancement_panel.get_adjustment_params()
+        mode = params.get('mode', 'auto')
+        
+        self.enhancement_thread = EnhancementThread(
+            self.current_image,
+            mode=mode,
+            intensity=params.get('intensity', 0.7),
+            style=params.get('style', 'balanced'),
+            manual_params=params.get('manual', {}),
+            analysis_result=self.analysis_result
+        )
+        self.enhancement_thread.finished.connect(self._on_enhancement_finished)
+        self.enhancement_thread.error.connect(self._on_enhancement_error)
+        self.enhancement_thread.start()
+
+    def _on_enhancement_preview(self, image: np.ndarray):
+        if self.enhanced_image is None:
+            self.enhanced_image = image
+        self.image_viewer.set_image(image)
+
+    def _on_enhancement_finished(self, image: np.ndarray):
+        self.enhanced_image = image
+        self.image_viewer.set_image(image)
+        self.status_bar.showMessage("图像增强完成")
+
+    def _on_enhancement_error(self, error_msg: str):
+        from PyQt6.QtWidgets import QDialog, QVBoxLayout, QLabel, QPushButton, QScrollArea, QWidget
+        from PyQt6.QtCore import Qt
+        
+        dialog = QDialog(self)
+        dialog.setWindowTitle("错误详情")
+        dialog.setMinimumSize(600, 400)
+        layout = QVBoxLayout(dialog)
+        
+        label = QLabel(error_msg)
+        label.setWordWrap(True)
+        label.setStyleSheet("""
+            QLabel {
+                background-color: #FEE2E2;
+                color: #991B1B;
+                padding: 10px;
+                border-radius: 4px;
+                font-family: monospace;
+            }
+        """)
+        
+        scroll = QScrollArea()
+        scroll.setWidget(label)
+        scroll.setWidgetResizable(True)
+        layout.addWidget(scroll)
+        
+        close_btn = QPushButton("关闭")
+        close_btn.clicked.connect(dialog.close)
+        layout.addWidget(close_btn)
+        
+        dialog.exec()
+        self.status_bar.showMessage("增强失败")
+
+    def _reset_enhancement(self):
+        self.enhanced_image = None
+        if self.current_image is not None:
+            self.image_viewer.set_image(self.current_image)
+        self.status_bar.showMessage("已重置增强效果")
+
+    def _show_enhancement_preview(self, show: bool):
+        if show and self.current_image is not None and self.enhanced_image is not None:
+            self.preview_window = PreviewWidget()
+            self.preview_window.set_images(self.current_image, self.enhanced_image)
+            self.preview_window.show()
+        elif show:
+            QMessageBox.information(self, "提示", "请先应用增强效果")
 
     def _show_history(self):
         history = self.db_manager.get_history(10)

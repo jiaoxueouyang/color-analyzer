@@ -114,31 +114,43 @@ class AutoEnhancer:
         action_type = suggestion.get('action', '')
         params = suggestion.get('params', {})
         
+        if issue == 'highlight_low':
+            return Action(
+                action_type=ActionType.HIGHLIGHT_BOOST,
+                params={'amount': params.get('highlight_boost', 20) * intensity},
+                description=suggestion.get('description', '')
+            )
+        elif issue == 'highlight_high':
+            return Action(
+                action_type=ActionType.HIGHLIGHT_BOOST,
+                params={'amount': -params.get('highlight_reduce', 15) * intensity},
+                description=suggestion.get('description', '')
+            )
+        elif issue == 'shadow_low':
+            return Action(
+                action_type=ActionType.SHADOW_BOOST,
+                params={'amount': params.get('shadow_boost', 15) * intensity},
+                description=suggestion.get('description', '')
+            )
+        elif issue == 'shadow_high':
+            return Action(
+                action_type=ActionType.SHADOW_BOOST,
+                params={'amount': -params.get('shadow_reduce', 20) * intensity},
+                description=suggestion.get('description', '')
+            )
+        
         action_map = {
             'levels': (ActionType.HISTOGRAM_STRETCH, {}),
-            'curves': (ActionType.S_CURVE, params),
             's_curve': (ActionType.S_CURVE, {'strength': 0.5 * intensity}),
-            'clahe': (ActionType.CLAHE, params),
+            'clahe': (ActionType.CLAHE, {'clip_limit': params.get('clipLimit', 2.0), 'grid_size': (params.get('tileSize', 8), params.get('tileSize', 8))}),
+            'none': (ActionType.NONE, {}),
         }
         
         if action_type in action_map:
             atype, aparams = action_map[action_type]
             return Action(
                 action_type=atype,
-                params=aparams or params,
-                description=suggestion.get('description', '')
-            )
-        
-        if issue == 'highlight_low':
-            return Action(
-                action_type=ActionType.HIGHLIGHT_BOOST,
-                params={'amount': 20 * intensity},
-                description=suggestion.get('description', '')
-            )
-        elif issue == 'shadow_low':
-            return Action(
-                action_type=ActionType.SHADOW_BOOST,
-                params={'amount': 15 * intensity},
+                params=aparams,
                 description=suggestion.get('description', '')
             )
         

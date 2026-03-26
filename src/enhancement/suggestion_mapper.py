@@ -145,20 +145,26 @@ class SuggestionMapper:
         from .enhancement_engine import EnhancementEngine
         engine = EnhancementEngine()
         
-        if action.action_type == ActionType.HISTOGRAM_STRETCH:
+        if action.action_type == ActionType.NONE or not action.params:
+            return image
+        elif action.action_type == ActionType.HISTOGRAM_STRETCH:
             return engine.histogram_stretch(image, **action.params)
         elif action.action_type == ActionType.CLAHE:
-            return engine.apply_clahe(image, **action.params)
+            valid_params = {k: v for k, v in action.params.items() if k in ['clip_limit', 'grid_size']}
+            return engine.apply_clahe(image, **valid_params)
         elif action.action_type == ActionType.S_CURVE:
             return engine.apply_s_curve(image, **action.params)
         elif action.action_type == ActionType.BRIGHTNESS_CONTRAST:
-            return engine.adjust_brightness_contrast(image, **action.params)
+            valid_params = {k: v for k, v in action.params.items() if k in ['alpha', 'beta']}
+            return engine.adjust_brightness_contrast(image, **valid_params)
         elif action.action_type == ActionType.SATURATION:
             return engine.adjust_saturation(image, **action.params)
         elif action.action_type == ActionType.HIGHLIGHT_BOOST:
-            return engine.highlight_boost(image, **action.params)
+            valid_params = {k: v for k, v in action.params.items() if k in ['amount']}
+            return engine.highlight_boost(image, **valid_params)
         elif action.action_type == ActionType.SHADOW_BOOST:
-            return engine.shadow_boost(image, **action.params)
+            valid_params = {k: v for k, v in action.params.items() if k in ['amount']}
+            return engine.shadow_boost(image, **valid_params)
         elif action.action_type == ActionType.COLOR_BALANCE:
             return engine.adjust_color_balance(image, **action.params)
         elif action.action_type == ActionType.UNSHARP_MASK:
